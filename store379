@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Employee Sale Submission Logger</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f4f7f9;
+        }
+        .container {
+            max-width: 900px;
+        }
+        input[type="text"], input[type="number"], input[type="date"], select {
+            padding: 8px 12px;
+            border-radius: 8px;
+            border: 1px solid #d1d5db;
+            background-color: white;
+            transition: all 0.2s;
+        }
+        input:focus, select:focus {
+            outline: none;
+            border-color: #3b82f6;
+            box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+        }
+        .required::after {
+            content: '*';
+            color: #ef4444; /* red-500 */
+            margin-left: 2px;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8 flex justify-center">
+
+    <!-- Firebase SDK Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, onSnapshot, collection, query, addDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Global state to hold the latest submissions for CSV download
+        let currentSubmissions = [];
+
+        setLogLevel('Debug');
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // Constants for dropdowns
+        const ESP_OPTIONS = ['2yr', '3yr', '4yr', '5yr'];
+        const YES_NO_OPTIONS = ['Yes', 'No'];
+        const TOTAL_SUPPORT_OPTIONS = ['2yr', '4yr']; 
+
+        // Helper to get today's date in YYYY-MM-DD format
+        const getTodayDate = () => new Date().toISOString().substring(0, 10);
+
+        // --- Core Firebase Initialization and Auth ---
+        async function initializeFirebase() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase Auth Error:", error);
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    console.log("User authenticated with UID:", user.uid);
+                    startDataListener();
+                    // Set default date on the employee submission form
+                    document.getElementById('employee-date-input').value = getTodayDate();
+                } else {
+                    console.log("No user signed in.");
+                }
+            });
+        }
+
+        // --- Firestore Reference ---
+        // This public collection serves as the read/write log for all submissions
+        function getSubmissionCollectionRef() {
+            // Note: Data is public within this app ID for real-time logging.
+            return collection(db, 'artifacts', appId, 'public', 'data', `submission_log_${appId}`); 
+        }
+
+        // --- Data Listener ---
+        function startDataListener() {
+            // Listen for changes in the public submission log
+            onSnapshot(query(getSubmissionCollectionRef()), (snapshot) => {
+                const submissions = [];
+                snapshot.forEach(doc => {
+                    // Include the submission time for sorting
+                    submissions.push({ id: doc.id, ...doc.data() });
+                });
+                
+                // Sort by timestamp (most recent first)
+                submissions.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+                
+                // Store globally and render
+                currentSubmissions = submissions; // Store the updated data for CSV download
+                renderSubmissionLog(submissions);
+            }, (error) => {
+                console.error("Error fetching submission log:", error);
+            });
+        }
+        
+        // --- Employee Submission Logic (Writes to PUBLIC collection) ---
+        
+        window.submitEmployeeEntry = async function() {
+            const employeeInput = document.getElementById('employee-name-input');
+            const totalInput = document.getElementById('employee-total-input');
+            
+            const employee = employeeInput.value.trim();
+            const date = document.getElementById('employee-date-input').value; 
+            const category = document.getElementById('employee-category-select').value;
+            const total = parseFloat(totalInput.value) || 0;
+            const esp = document.getElementById('employee-esp-select').value;
+
+            if (!employee || !date || total < 0.01) {
+                document.getElementById('submission-message').textContent = 'Please complete all required fields and ensure Basket Total is greater than $0.';
+                document.getElementById('submission-message').className = 'text-red-600 mt-2 font-medium';
+                return;
+            }
+
+            const submissionData = {
+                category: category,
+                employee: employee,
+                date: date, 
+                esp: esp,
+                total: total.toFixed(2),
+                timestamp: new Date().toISOString()
+            };
+
+            // Add accessory data based on category
+            if (category === 'Chair') {
+                submissionData.mats = document.getElementById('employee-mats-select').value;
+                submissionData.assembly = document.getElementById('employee-assembly-select').value;
+            } else if (category === 'Printer') {
+                submissionData.ink = document.getElementById('employee-ink-select').value;
+                submissionData.paper = document.getElementById('employee-paper-select').value;
+            } else if (category === 'PC') {
+                submissionData.totalSupport = document.getElementById('employee-total-support-select').value;
+            }
+
+            try {
+                document.getElementById('submit-button').disabled = true;
+                document.getElementById('submission-message').textContent = 'Submitting...';
+                document.getElementById('submission-message').className = 'text-blue-600 mt-2 font-medium';
+
+                await addDoc(getSubmissionCollectionRef(), submissionData);
+                
+                document.getElementById('submission-message').textContent = 'Sale logged successfully! Ready for the next entry.';
+                document.getElementById('submission-message').className = 'text-green-600 mt-2 font-medium';
+                
+                // Clear the basket total input, but keep the employee name
+                totalInput.value = '';
+                totalInput.focus(); // Set focus back to total for quick next entry
+                
+            } catch (e) {
+                document.getElementById('submission-message').textContent = 'Error logging sale. Check console for details.';
+                document.getElementById('submission-message').className = 'text-red-600 mt-2 font-medium';
+                console.error("Error submitting document: ", e);
+            } finally {
+                // Keep the success/error message visible for a short time, then reset state
+                setTimeout(() => {
+                    document.getElementById('submit-button').disabled = false;
+                    document.getElementById('submission-message').textContent = '';
+                }, 2000);
+            }
+        }
+
+        // --- CSV Download Logic ---
+        window.downloadLogCSV = function() {
+            const message = document.getElementById('log-download-message');
+            
+            if (currentSubmissions.length === 0) {
+                message.textContent = 'No data to download.';
+                message.className = 'text-red-600 mt-1';
+                setTimeout(() => message.textContent = '', 2000);
+                return;
+            }
+
+            const headers = [
+                "Submission Timestamp", 
+                "Employee Name", 
+                "Sale Date", 
+                "Category", 
+                "Basket Total ($)", 
+                "ESP", 
+                "Total Support (PC)", 
+                "Mats (Chair)", 
+                "Assembly (Chair)", 
+                "Ink (Printer)", 
+                "Paper (Printer)"
+            ];
+
+            const rows = currentSubmissions.map(entry => {
+                // Helper to safely format string values for CSV
+                const csvValue = (value) => `"${(value || '').toString().replace(/"/g, '""')}"`;
+                
+                // Prepare the row data, ensuring missing fields are empty strings
+                return [
+                    csvValue(entry.timestamp), 
+                    csvValue(entry.employee),
+                    csvValue(entry.date),
+                    csvValue(entry.category),
+                    entry.total, // Numeric value, no quotes needed
+                    csvValue(entry.esp),
+                    csvValue(entry.totalSupport),
+                    csvValue(entry.mats),
+                    csvValue(entry.assembly),
+                    csvValue(entry.ink),
+                    csvValue(entry.paper)
+                ].join(',');
+            });
+
+            // Combine headers and rows
+            const csvContent = [
+                headers.join(','),
+                ...rows
+            ].join('\n');
+
+            // Create a Blob and trigger download
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement("a");
+            const url = URL.createObjectURL(blob);
+            
+            link.setAttribute("href", url);
+            link.setAttribute("download", `Sales_Log_${getTodayDate()}.csv`);
+            link.style.visibility = 'hidden';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            
+            // Show a temporary success message
+            message.textContent = 'Download started!';
+            message.className = 'text-green-600 mt-1';
+            setTimeout(() => message.textContent = '', 2000);
+        };
+        
+        // Function to update the accessory fields on the employee submission form
+        window.updateSubmissionAccessories = function() {
+            const category = document.getElementById('employee-category-select').value;
+            const container = document.getElementById('submission-accessories');
+            container.innerHTML = '';
+
+            const createSelectGroup = (id, label, options) => {
+                const div = document.createElement('div');
+                div.className = 'w-full sm:w-1/2 md:w-1/4';
+                div.innerHTML = `
+                    <label for="${id}" class="block text-sm font-medium text-gray-700">${label}</label>
+                    <select id="${id}" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
+                        ${options.map(opt => `<option value="${opt}">${opt}</option>`).join('')}
+                    </select>
+                `;
+                return div;
+            };
+
+            if (category === 'Chair') {
+                container.appendChild(createSelectGroup('employee-mats-select', 'Mats', YES_NO_OPTIONS));
+                container.appendChild(createSelectGroup('employee-assembly-select', 'Assembly', YES_NO_OPTIONS));
+            } else if (category === 'Printer') {
+                container.appendChild(createSelectGroup('employee-ink-select', 'Ink', YES_NO_OPTIONS));
+                container.appendChild(createSelectGroup('employee-paper-select', 'Paper', YES_NO_OPTIONS));
+            } else if (category === 'PC') {
+                 container.appendChild(createSelectGroup('employee-total-support-select', 'Total Support', TOTAL_SUPPORT_OPTIONS));
+            }
+        };
+
+        // --- Log Rendering ---
+        function renderLogEntry(entry) {
+            const rowDiv = document.createElement('div');
+            rowDiv.className = 'flex flex-col sm:flex-row items-start sm:items-center p-4 border-b border-gray-100 hover:bg-gray-50 transition';
+
+            const date = new Date(entry.timestamp);
+            const timeString = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const submittedDate = date.toLocaleDateString();
+            
+            const saleDate = entry.date || 'N/A'; // The date the sale occurred
+
+            const accessoryDetails = [
+                entry.esp ? `ESP: ${entry.esp}` : '',
+                entry.totalSupport ? `Total Support: ${entry.totalSupport}` : '',
+                entry.ink ? `Ink: ${entry.ink}` : '',
+                entry.paper ? `Paper: ${entry.paper}` : '',
+                entry.mats ? `Mats: ${entry.mats}` : '',
+                entry.assembly ? `Assembly: ${entry.assembly}` : ''
+            ].filter(d => d).join(' | ');
+
+
+            rowDiv.innerHTML = `
+                <div class="flex-grow font-medium text-gray-800 w-full sm:w-auto">
+                    <span class="text-blue-600">${entry.employee}</span> logged a 
+                    <span class="text-indigo-700 font-bold">${entry.category}</span> sale for 
+                    <span class="text-green-600 font-bold">$${entry.total}</span>
+                    <span class="text-sm text-gray-500 block sm:inline-block sm:ml-2">(Sale Date: ${saleDate})</span>
+                    <div class="text-xs text-gray-500 mt-1 sm:mt-0">
+                        ${accessoryDetails}
+                    </div>
+                </div>
+                <div class="text-xs text-gray-400 mt-2 sm:mt-0 sm:ml-auto whitespace-nowrap">
+                    Submitted: ${submittedDate} at ${timeString}
+                </div>
+            `;
+
+            return rowDiv;
+        }
+
+        function renderSubmissionLog(submissions) {
+            const container = document.getElementById('submission-log-list');
+            if (!container) return;
+
+            container.innerHTML = '';
+            
+            if (submissions.length === 0) {
+                container.innerHTML = '<div class="text-center p-8 text-gray-500">No sales have been logged yet.</div>';
+            } else {
+                submissions.forEach(sub => container.appendChild(renderLogEntry(sub)));
+            }
+        }
+
+
+        // --- Execute Initialization ---
+        document.addEventListener('DOMContentLoaded', () => {
+            window.updateSubmissionAccessories(); 
+            initializeFirebase();
+        });
+    </script>
+
+
+    <div class="container w-full">
+        <header class="mb-8 text-center">
+            <h1 class="text-3xl font-bold text-gray-800">Employee Sale Submission Log</h1>
+            <p class="text-gray-500 mt-2">Log employee sales and view the submission history in real-time.</p>
+        </header>
+
+        <!-- EMPLOYEE SALE SUBMISSION FORM -->
+        <section class="bg-white p-6 rounded-xl shadow-lg mb-12 border border-blue-200">
+            <h2 class="text-xl font-semibold text-blue-600 mb-4 border-b pb-2">Log a New Sale</h2>
+
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 items-end">
+                <!-- Employee Name -->
+                <div class="col-span-2 md:col-span-1">
+                    <label for="employee-name-input" class="block text-sm font-medium text-gray-700 required">Employee Name</label>
+                    <input type="text" id="employee-name-input" placeholder="Name" class="w-full" required />
+                </div>
+                <!-- Sale Date -->
+                <div>
+                    <label for="employee-date-input" class="block text-sm font-medium text-gray-700 required">Sale Date</label>
+                    <input type="date" id="employee-date-input" class="w-full" required />
+                </div>
+                <!-- Category -->
+                <div>
+                    <label for="employee-category-select" class="block text-sm font-medium text-gray-700">Category</label>
+                    <select id="employee-category-select" class="w-full" onchange="window.updateSubmissionAccessories()">
+                        <option value="PC">PC</option>
+                        <option value="Printer">Printer</option>
+                        <option value="Chair">Chair</option>
+                    </select>
+                </div>
+                <!-- ESP -->
+                <div>
+                    <label for="employee-esp-select" class="block text-sm font-medium text-gray-700">ESP</label>
+                    <select id="employee-esp-select" class="w-full">
+                        <option value="2yr">2yr</option>
+                        <option value="3yr">3yr</option>
+                        <option value="4yr">4yr</option>
+                        <option value="5yr">5yr</option>
+                    </select>
+                </div>
+                <!-- Basket Total -->
+                <div>
+                    <label for="employee-total-input" class="block text-sm font-medium text-gray-700 required">Basket Total ($)</label>
+                    <input type="number" id="employee-total-input" placeholder="0.00" class="w-full" step="0.01" min="0.01" required />
+                </div>
+            </div>
+
+            <!-- Dynamic Accessories -->
+            <div id="submission-accessories" class="flex flex-wrap gap-4 mt-4">
+                <!-- Accessories will render here -->
+            </div>
+
+            <button onclick="submitEmployeeEntry()" id="submit-button" class="mt-6 bg-blue-600 text-white px-6 py-3 rounded-xl font-medium hover:bg-blue-700 transition duration-150 shadow-md w-full">
+                Log Sale
+            </button>
+            <p id="submission-message" class="text-center"></p>
+        </section>
+
+        <!-- LIVE SUBMISSION LOG -->
+        <section class="mb-8 bg-white rounded-xl shadow-lg border border-gray-200">
+            <div class="bg-gray-100 p-4 rounded-t-xl flex justify-between items-center">
+                <h2 class="text-xl font-semibold text-gray-700">Live Submission Log (Recent First)</h2>
+                <!-- Download Button -->
+                <div class="flex flex-col items-end">
+                    <button onclick="downloadLogCSV()" class="bg-indigo-500 text-white text-sm px-4 py-2 rounded-lg font-medium hover:bg-indigo-600 transition shadow-sm">
+                        Download CSV
+                    </button>
+                    <p id="log-download-message" class="text-xs mt-1"></p>
+                </div>
+            </div>
+            <div id="submission-log-list" class="divide-y divide-gray-100">
+                <!-- Log entries will be rendered here by JavaScript -->
+                <div class="text-center p-8 text-gray-500">Loading sales data...</div>
+            </div>
+        </section>
+    </div>
+
+</body>
+</html>
